@@ -1,0 +1,5 @@
+<library path="straight_motion_controller">
+    <class name="motion_control_system/StraightMotionController" type="motion_control_system::StraightMotionController" base_class_type="motion_control_system::MotionController">
+        <description>Straight Motion Controller</description>
+    </class>
+</library>
