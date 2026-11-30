@@ -18,6 +18,13 @@ install(TARGETS spin_motion_controller
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
+add_library(zigzag_motion_controller SHARED src/zigzag_motion_controller.cpp)
+ament_target_dependencies(zigzag_motion_controller pluginlib)
+install(TARGETS zigzag_motion_controller
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
 add_library(straight_motion_controller SHARED src/straight_motion_controller.cpp)
 ament_target_dependencies(straight_motion_controller pluginlib)
 install(TARGETS straight_motion_controller
@@ -32,6 +39,7 @@ install(DIRECTORY include/
 # 导出插件描述文件
 pluginlib_export_plugin_description_file(motion_control_system spin_motion_plugins.xml)
 pluginlib_export_plugin_description_file(motion_control_system straight_motion_plugins.xml)
+pluginlib_export_plugin_description_file(motion_control_system zigzag_motion_plugins.xml)
 
 # ==================添加测试程序=========================
 add_executable(test_plugin src/test_plugin.cpp)

@@ -1,0 +1,5 @@
+<library path="zigzag_motion_controller">
+    <class name="motion_control_system/ZigzagMotionController" type="motion_control_system::ZigzagMotionController" base_class_type="motion_control_system::MotionController">
+        <description>Zigzag Motion Controller</description>
+    </class>
+</library>
