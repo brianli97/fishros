@@ -40,7 +40,7 @@ protected:
     // 存储全局代价地图
     nav2_costmap_2d::Costmap2D *costmap_;
     // 存储 setPlan 提供的全局路径
-    nav_msgs::msg::Path global_path_;
+    nav_msgs::msg::Path global_plan_;
     // 参数：最大线速度角速度
     double max_angular_speed_;
     double max_linear_speed_;
