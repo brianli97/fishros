@@ -20,6 +20,11 @@ Esp32PcntEncoder encoders[2];
 
 constexpr uint32_t PWM_FREQUENCY = 5000;
 constexpr uint8_t PWM_RESOLUTION = 8; // 占空比范围：0～255
+constexpr float WHEEL_DIAMETER_M = 0.065f; // 轮径 65 mm
+constexpr float TICKS_PER_REV = 2024.0f;   // 输出轴每圈实测计数（近似值）
+constexpr float METERS_PER_TICK = PI * WHEEL_DIAMETER_M / TICKS_PER_REV;
+constexpr uint32_t SPEED_SAMPLE_MS = 50;
+constexpr uint32_t SPEED_PRINT_MS = 100;
 
 struct MotorPins {
     uint8_t in1, in2, pwm, channel;
@@ -102,6 +107,10 @@ void loop() {
     static bool phaseStarted = false;
     static uint32_t phaseStartMs = 0;
     static uint32_t lastPrintMs = 0;
+    static bool speedInitialized = false;
+    static uint32_t lastSampleMs = 0;
+    static int32_t lastTicks[2] = {0, 0};
+    static float speedMps[2] = {0.0f, 0.0f};
     constexpr uint32_t phaseDurationMs[] = {2000, 2000, 2000, 2000};
     const uint32_t now = millis();
 
@@ -125,11 +134,29 @@ void loop() {
         }
     }
 
-    if (now - lastPrintMs >= 100) {
+    // 首次进入 loop 时建立基准，之后用实际采样间隔计算速度。
+    if (!speedInitialized) {
+        lastTicks[0] = encoders[0].getTicks();
+        lastTicks[1] = encoders[1].getTicks();
+        lastSampleMs = now;
         lastPrintMs = now;
-        Serial.printf("Left ticks=%ld, Right ticks=%ld\r\n",
-                      (long)encoders[0].getTicks(),
-                      (long)encoders[1].getTicks());
+        speedInitialized = true;
+    }
+    const uint32_t elapsedMs = now - lastSampleMs;
+    if (elapsedMs >= SPEED_SAMPLE_MS) {
+        for (uint8_t i = 0; i < 2; ++i) {
+            const int32_t ticks = encoders[i].getTicks();
+            const int64_t deltaTicks = static_cast<int64_t>(ticks) - lastTicks[i];
+            speedMps[i] = deltaTicks * METERS_PER_TICK * 1000.0f / elapsedMs;
+            lastTicks[i] = ticks;
+        }
+        lastSampleMs = now;
+    }
+
+    if (now - lastPrintMs >= SPEED_PRINT_MS) {
+        lastPrintMs = now;
+        Serial.printf("Left speed=%.4f m/s, Right speed=%.4f m/s\r\n",
+                      speedMps[0], speedMps[1]);
     }
     delay(1);
 }
