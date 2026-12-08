@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Esp32PcntEncoder.h>
 #include <esp_arduino_version.h>
 
 #define STBY_PIN 4
@@ -8,6 +9,14 @@
 #define MOTOR_B_IN1_PIN 15
 #define MOTOR_B_IN2_PIN 16
 #define MOTOR_B_PWM_PIN 17
+
+// 电机 A 为左电机，电机 B 为右电机；C1、C2 分别为编码器 A、B 相。
+#define MOTOR_A_ENCODER_A_PIN 10
+#define MOTOR_A_ENCODER_B_PIN 11
+#define MOTOR_B_ENCODER_A_PIN 12
+#define MOTOR_B_ENCODER_B_PIN 13
+
+Esp32PcntEncoder encoders[2];
 
 constexpr uint32_t PWM_FREQUENCY = 5000;
 constexpr uint8_t PWM_RESOLUTION = 8; // 占空比范围：0～255
@@ -65,6 +74,21 @@ void setup() {
     Serial.begin(115200);
     pinMode(STBY_PIN, OUTPUT);
     digitalWrite(STBY_PIN, LOW);
+    if (MOTOR_A_ENCODER_A_PIN < 0 || MOTOR_A_ENCODER_B_PIN < 0 ||
+        MOTOR_B_ENCODER_A_PIN < 0 || MOTOR_B_ENCODER_B_PIN < 0) {
+        while (true) {
+            Serial.println("Configure the four encoder GPIO macros in main.cpp first");
+            delay(1000);
+        }
+    }
+    // 库在单元 0 初始化时安装中断服务，因此必须先初始化单元 0。
+    if (!encoders[0].init(0, MOTOR_A_ENCODER_A_PIN, MOTOR_A_ENCODER_B_PIN) ||
+        !encoders[1].init(1, MOTOR_B_ENCODER_A_PIN, MOTOR_B_ENCODER_B_PIN)) {
+        Serial.println("Encoder initialization failed");
+        while (true) {
+            delay(1000);
+        }
+    }
     if (!setupMotor(MOTOR_A) || !setupMotor(MOTOR_B)) {
         Serial.println("Motor PWM initialization failed");
         while (true) {
@@ -74,19 +98,38 @@ void setup() {
 }
 
 void loop() {
-    digitalWrite(STBY_PIN, HIGH);
-    setMotorSpeed(MOTOR_A, 100);
-    setMotorSpeed(MOTOR_B, 200);
-    delay(2000);
+    static uint8_t phase = 0;
+    static bool phaseStarted = false;
+    static uint32_t phaseStartMs = 0;
+    static uint32_t lastPrintMs = 0;
+    constexpr uint32_t phaseDurationMs[] = {2000, 2000, 2000, 2000};
+    const uint32_t now = millis();
 
-    stopMotors();
-    delay(500); // 反转前留出停转时间
+    // 使用 millis() 切换运动阶段，让 loop 持续读取编码器。
+    if (!phaseStarted || now - phaseStartMs >= phaseDurationMs[phase]) {
+        if (phaseStarted) {
+            phase = (phase + 1) % 4;
+        }
+        phaseStarted = true;
+        phaseStartMs = now;
+        if (phase == 0 || phase == 2) {
+            const int direction = phase == 0 ? 1 : -1;
+            setMotorSpeed(MOTOR_A, direction * 100);
+            setMotorSpeed(MOTOR_B, direction * 100);
+            digitalWrite(STBY_PIN, HIGH);
+            Serial.printf("%s: both motors start\r\n",
+                          phase == 0 ? "Forward" : "Reverse");
+        } else {
+            stopMotors();
+            Serial.println("Standby: 2000 ms");
+        }
+    }
 
-    digitalWrite(STBY_PIN, HIGH);
-    setMotorSpeed(MOTOR_A, -100);
-    setMotorSpeed(MOTOR_B, -200);
-    delay(2000);
-
-    stopMotors();
-    delay(2000);
+    if (now - lastPrintMs >= 100) {
+        lastPrintMs = now;
+        Serial.printf("Left ticks=%ld, Right ticks=%ld\r\n",
+                      (long)encoders[0].getTicks(),
+                      (long)encoders[1].getTicks());
+    }
+    delay(1);
 }
