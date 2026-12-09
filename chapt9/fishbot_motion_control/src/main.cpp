@@ -98,12 +98,9 @@ void stopMotors() {
 void motorSpeedControl() {
     static bool initialized = false;
     static uint32_t lastSampleMs = 0;
-    static int32_t lastTicks[2] = {0, 0};
     const uint32_t now = millis();
     if (!initialized) {
-        for (uint8_t i = 0; i < 2; ++i) {
-            lastTicks[i] = encoders[i].getTicks();
-        }
+        kinematics.update_motor_speed(now, encoders[0].getTicks(), encoders[1].getTicks());
         lastSampleMs = now;
         initialized = true;
         return;
@@ -113,11 +110,10 @@ void motorSpeedControl() {
         return;
     }
     lastSampleMs = now;
+    // 同一次采样更新轮速与里程计，PID 直接使用这份反馈。
+    kinematics.update_motor_speed(now, encoders[0].getTicks(), encoders[1].getTicks());
     for (uint8_t i = 0; i < 2; ++i) {
-        const int32_t ticks = encoders[i].getTicks();
-        const int64_t deltaTicks = static_cast<int64_t>(ticks) - lastTicks[i];
-        lastTicks[i] = ticks;
-        speedMmps[i] = ENCODER_SIGN[i] * deltaTicks * MM_PER_TICK * 1000.0f / dt;
+        speedMmps[i] = kinematics.get_motor_speed(i);
         // mm/s 转为 m/s，沿用原 PID 增益和积分限幅。
         pid_controller[i].update_target(targetMmps[i] / 1000.0f);
         if (targetMmps[i] == 0.0f) {
@@ -146,8 +142,8 @@ void setup() {
     }
     // 初始化轮子间距和电动机参数
     kinematics.set_wheel_distance(175.0f); // 左右轮中心间距，单位 mm
-    kinematics.set_motor_param(0, MM_PER_TICK); // 左轮，每个编码器计数对应的距离，单位 mm
-    kinematics.set_motor_param(1, MM_PER_TICK); // 右轮，每个编码器计数对应的距离，单位 mm
+    kinematics.set_motor_param(0, MM_PER_TICK, ENCODER_SIGN[0]); // 左轮，每个编码器计数对应的距离，单位 mm
+    kinematics.set_motor_param(1, MM_PER_TICK, ENCODER_SIGN[1]); // 右轮，每个编码器计数对应的距离，单位 mm
 
     pinMode(STBY_PIN, OUTPUT);
     digitalWrite(STBY_PIN, LOW);
@@ -188,6 +184,8 @@ void loop() {
         Serial.printf("Left target=%.1f speed=%.1f PWM=%d | Right target=%.1f speed=%.1f PWM=%d (mm/s)\r\n",
                       targetMmps[0], speedMmps[0], motorPwm[0],
                       targetMmps[1], speedMmps[1], motorPwm[1]);
+
+        Serial.printf("x=%.4f m, y=%.4f m, angle=%.4f rad\r\n", kinematics.get_odom().x, kinematics.get_odom().y, kinematics.get_odom().angle);
     }
     delay(1);
 }

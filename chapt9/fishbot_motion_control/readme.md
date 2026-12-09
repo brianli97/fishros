@@ -86,8 +86,8 @@ PID 使用离散公式 `Kp × error + Ki × sum(error) + Kd × (error - lastErro
 
 ```cpp
 kinematics.set_wheel_distance(175.0f); // 左右轮中心间距
-kinematics.set_motor_param(0, MM_PER_TICK); // 左轮每计数距离
-kinematics.set_motor_param(1, MM_PER_TICK); // 右轮每计数距离
+kinematics.set_motor_param(0, MM_PER_TICK, ENCODER_SIGN[0]); // 左轮每计数距离
+kinematics.set_motor_param(1, MM_PER_TICK, ENCODER_SIGN[1]); // 右轮每计数距离
 ```
 
 `loop()` 中先逆解，再进行速度闭环控制：
@@ -103,4 +103,5 @@ motorSpeedControl();
 
 修改 `target_linear_speed` 和 `target_angular_speed` 即可控制运动：角速度为零时直行；线速度为零、角速度非零时原地转向；两者为零时停止。
 控制流程：线速度/角速度 → 逆解 → 左右轮目标速度 → 编码器反馈 + PID → PWM。
-当前测速仍由 `motorSpeedControl()` 完成，未调用 `Kinematics::update_motor_speed()`。
+`motorSpeedControl()` 每 50 ms 调用 `Kinematics::update_motor_speed()`，统一更新编码器轮速和里程计，再通过 `get_motor_speed()` 将同一份反馈交给 PID。首次采样仅建立时间和计数基准。
+里程计通过 `get_odom()` 读取：`x/y` 单位 m，`angle` 单位 rad，线速度单位 m/s，角速度单位 rad/s；位置使用中点朝向近似积分，会随打滑和参数误差产生漂移。
