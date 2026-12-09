@@ -22,11 +22,11 @@
 
 GPIO 编号指芯片 GPIO 编号，不是排针序号。外部 12V 电源仅连接 VM，不能接到 ESP32-S3 的 3.3V 引脚；电机需适配该供电电压。
 
-程序使用 5 kHz、8 位 PWM，速度参数范围为 `-255～255`：正值正转，负值反转，绝对值表示 PWM 占空比大小，零表示停止。
+程序使用 5 kHz、8 位 PWM，PWM 指令范围为 `-255～255`：正值正转，负值反转，绝对值表示 PWM 占空比大小，零表示停止。
 实际转向取决于电机两根线的连接顺序。
 `stopMotors()` 会将 STBY 拉低，使两个电机进入待机；再次驱动前需将 STBY 拉高。
 
-当前程序在初始化成功后，让两台电机持续按 +0.15 m/s 的目标速度运行，不再自动切换反转或停机阶段。
+当前目标线速度为 `50 mm/s`、角速度为 `0.1 rad/s`，通过逆运动学计算左右轮目标速度。
 两路 PWM 由各自 PID 计算，范围为 -255～255。
 
 ## 霍尔编码器接线
@@ -47,7 +47,7 @@ GPIO 编号指芯片 GPIO 编号，不是排针序号。外部 12V 电源仅连�
 
 | 参数 | 当前取值 | 代码常量 |
 | --- | --- | --- |
-| 车轮直径 | 65 mm（0.065 m） | `WHEEL_DIAMETER_M` |
+| 车轮直径 | 65 mm | `WHEEL_DIAMETER_MM` |
 | 减速箱输出轴每圈计数 | 约 2024 ticks，两路暂使用相同值 | `TICKS_PER_REV` |
 | 测速周期 | 50 ms，计算时使用实际经过时间 | `SPEED_SAMPLE_MS` |
 | 串口打印周期 | 100 ms，波特率 115200 | `SPEED_PRINT_MS` |
@@ -55,16 +55,17 @@ GPIO 编号指芯片 GPIO 编号，不是排针序号。外部 12V 电源仅连�
 2024 ticks/圈是当前实测近似值，已包含当前编码器读取方式的计数倍频，不需要再乘倍频或减速比。
 
 ```text
-速度（m/s）= 计数差 × π × 0.065 × 1000 ÷（2024 × 实际采样间隔 ms）
+每计数距离 MM_PER_TICK = π × 65 ÷ 2024 ≈ 0.10089 mm/计数
+速度（mm/s）= 计数差 × MM_PER_TICK × 1000 ÷ 实际采样间隔 ms × ENCODER_SIGN
 ```
 
 串口输出示例（数值仅作格式示例）：
 
 ```text
-Left target=0.150 speed=0.1234 PWM=100 | Right target=0.150 speed=0.1250 PWM=98 (m/s)
+Left target=41.2 speed=40.0 PWM=100 | Right target=58.8 speed=57.0 PWM=98 (mm/s)
 ```
 
-速度保留编码器计数变化的正负号；正负方向由 A/B 相接线决定，尚未按车体前进方向校准。
+速度方向通过 `ENCODER_SIGN` 校正，当前左右轮均为 `-1`；装车后需确认正向 PWM 对应正向测速。
 当前未安装车轮，输出的是按 65 mm 轮径换算的理论轮缘线速度；装车后无打滑时才可作为对应车轮的行驶速度。
 后续更换轮径或重新标定每圈计数时，应同步修改代码常量。
 
@@ -73,7 +74,33 @@ Left target=0.150 speed=0.1234 PWM=100 | Right target=0.150 speed=0.1250 PWM=98 
 
 `loop()` 持续调用 `motorSpeedControl()`。函数先记录计数和时间基准，之后每隔至少 50 ms 计算两路实际速度，将目标与反馈传入独立 PID，并把输出作为带方向的 PWM。目标为零时清除积分并待机。
 
-`TEST_SPEED_MPS` 设置两台电机持续运行的目标速度，`PID_KP`、`PID_KI`、`PID_KD` 设置增益。当前初始值为 300、10、0，仅用于开始调试，尚未经过实机整定。
+左右轮目标速度由逆解写入 `targetMmps`，`PID_KP`、`PID_KI`、`PID_KD` 设置增益。当前初始值为 300、10、0，仅用于开始调试，尚未经过实机整定。
+目标和反馈在传入 PID 前均除以 1000，转换为 m/s，以沿用原有增益和积分限幅。
 PID 使用离散公式 `Kp × error + Ki × sum(error) + Kd × (error - lastError)`，积分和微分没有显式乘除时间，因此参数与 50 ms 调用周期相关，改变周期后需要重新整定。PID 输出限幅，累计误差也有限幅，但目前没有完整的输出饱和抗积分策略。
 
-先架空测试，并确认正向 PWM 对应的反馈速度为正。如果某路反向，将 `ENCODER_SIGN` 对应项从 1 改为 -1，否则会形成正反馈。该配置对齐的是电机指令方向，车体前进方向仍需装车后校准。
+先架空测试，并确认正向 PWM 对应的反馈速度为正。如果某路反向，将 `ENCODER_SIGN` 对应项变号，否则会形成正反馈。该配置对齐的是电机指令方向，车体前进方向仍需装车后校准。
+
+## 逆运动学控制
+
+初始化参数（长度统一用 mm）：
+
+```cpp
+kinematics.set_wheel_distance(175.0f); // 左右轮中心间距
+kinematics.set_motor_param(0, MM_PER_TICK); // 左轮每计数距离
+kinematics.set_motor_param(1, MM_PER_TICK); // 右轮每计数距离
+```
+
+`loop()` 中先逆解，再进行速度闭环控制：
+
+```cpp
+kinematics.kinematic_inverse(target_linear_speed, target_angular_speed,
+                             targetMmps[0], targetMmps[1]);
+motorSpeedControl();
+```
+
+公式：左轮速度 = 线速度 − 角速度 × 轮距 / 2，右轮速度 = 线速度 + 角速度 × 轮距 / 2。
+线速度单位为 mm/s，角速度单位为 rad/s，结果为 mm/s。当前参数对应左轮 `41.25 mm/s`、右轮 `58.75 mm/s`。
+
+修改 `target_linear_speed` 和 `target_angular_speed` 即可控制运动：角速度为零时直行；线速度为零、角速度非零时原地转向；两者为零时停止。
+控制流程：线速度/角速度 → 逆解 → 左右轮目标速度 → 编码器反馈 + PID → PWM。
+当前测速仍由 `motorSpeedControl()` 完成，未调用 `Kinematics::update_motor_speed()`。

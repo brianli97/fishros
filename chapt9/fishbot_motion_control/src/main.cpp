@@ -2,6 +2,7 @@
 #include <Esp32PcntEncoder.h>
 #include <esp_arduino_version.h>
 #include <PidController.h>  // 引入PID控制器头文件
+#include <Kinematics.h>
 
 #define STBY_PIN 4
 #define MOTOR_A_IN1_PIN 5
@@ -31,14 +32,20 @@ constexpr uint32_t SPEED_PRINT_MS = 100;
 constexpr float PID_KP = 300.0f;
 constexpr float PID_KI = 10.0f;
 constexpr float PID_KD = 0.0f;
-constexpr float TEST_SPEED_MMPS = 150.0f;
-// 正向 PWM 时测速应为正；若某路相反，将对应值改为 -1。
+// 以下数组下标：0 为左轮（电机 A），1 为右轮（电机 B）。
+// 编码器方向校正：+1 保留计数方向，-1 取反，不改变电机转向。
+// 正向 PWM 应对应正的反馈速度；若某路相反，将对应校正值变号。
 constexpr int ENCODER_SIGN[2] = {-1, -1};
-float targetMmps[2] = {TEST_SPEED_MMPS, TEST_SPEED_MMPS};
-float speedMmps[2] = {0.0f, 0.0f};
-int motorPwm[2] = {0, 0};
+float targetMmps[2] = {0.0f, 0.0f}; // 左右轮目标速度（mm/s），由线速度、角速度逆解得到
+float speedMmps[2] = {0.0f, 0.0f};  // 左右轮反馈速度（mm/s），由编码器计数计算并校正方向
+int motorPwm[2] = {0, 0}; // PID 输出的 PWM 指令（-255～255），非实测值；正负表示方向，绝对值表示占空比大小
 
 PidController pid_controller[2];  // 创建PID控制器对象数组
+Kinematics kinematics;
+
+float target_linear_speed = 50.0;   // 目标线速度单位：mm/s
+float target_angular_speed = 0.1f;  // 目标角速度单位：rad/s
+
 struct MotorPins {
     uint8_t in1, in2, pwm, channel;
 };
@@ -132,10 +139,16 @@ void motorSpeedControl() {
 
 void setup() {
     Serial.begin(115200);
+    // 初始化PID控制器参数
     for (auto &pid : pid_controller) {
         pid.update_pid(PID_KP, PID_KI, PID_KD);
         pid.out_limit(-255.0f, 255.0f);
     }
+    // 初始化轮子间距和电动机参数
+    kinematics.set_wheel_distance(175.0f); // 左右轮中心间距，单位 mm
+    kinematics.set_motor_param(0, MM_PER_TICK); // 左轮，每个编码器计数对应的距离，单位 mm
+    kinematics.set_motor_param(1, MM_PER_TICK); // 右轮，每个编码器计数对应的距离，单位 mm
+
     pinMode(STBY_PIN, OUTPUT);
     digitalWrite(STBY_PIN, LOW);
     if (MOTOR_A_ENCODER_A_PIN < 0 || MOTOR_A_ENCODER_B_PIN < 0 ||
@@ -145,7 +158,7 @@ void setup() {
             delay(1000);
         }
     }
-    // 库在单元 0 初始化时安装中断服务，因此必须先初始化单元 0。
+    // 初始化编码器。
     if (!encoders[0].init(0, MOTOR_A_ENCODER_A_PIN, MOTOR_A_ENCODER_B_PIN) ||
         !encoders[1].init(1, MOTOR_B_ENCODER_A_PIN, MOTOR_B_ENCODER_B_PIN)) {
         Serial.println("Encoder initialization failed");
@@ -165,6 +178,9 @@ void loop() {
     static uint32_t lastPrintMs = 0;
     const uint32_t now = millis();
 
+    // 逆解输出左右轮目标速度（mm/s），交给各轮 PID 跟踪。
+    kinematics.kinematic_inverse(target_linear_speed, target_angular_speed,
+                                 targetMmps[0], targetMmps[1]);
     motorSpeedControl();
 
     if (now - lastPrintMs >= SPEED_PRINT_MS) {
