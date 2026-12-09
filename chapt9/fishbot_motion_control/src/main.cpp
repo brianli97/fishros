@@ -21,21 +21,21 @@ Esp32PcntEncoder encoders[2];
 
 constexpr uint32_t PWM_FREQUENCY = 5000;
 constexpr uint8_t PWM_RESOLUTION = 8; // 占空比范围：0～255
-constexpr float WHEEL_DIAMETER_M = 0.065f; // 轮径 65 mm
+constexpr float WHEEL_DIAMETER_MM = 65.0f; // 轮径 65 mm
 constexpr float TICKS_PER_REV = 2024.0f;   // 输出轴每圈实测计数（近似值）
-constexpr float METERS_PER_TICK = PI * WHEEL_DIAMETER_M / TICKS_PER_REV;
+constexpr float MM_PER_TICK = PI * WHEEL_DIAMETER_MM / TICKS_PER_REV;
 constexpr uint32_t SPEED_SAMPLE_MS = 50;
 constexpr uint32_t SPEED_PRINT_MS = 100;
 
-// 离散 PID：Ki、Kd 按 50 ms 调用周期整定，以下仅为初始调试值。
+// 离散 PID：输入保留 m/s，Ki、Kd 按 50 ms 调用周期整定，以下仅为初始调试值。
 constexpr float PID_KP = 300.0f;
 constexpr float PID_KI = 10.0f;
 constexpr float PID_KD = 0.0f;
-constexpr float TEST_SPEED_MPS = 0.15f;
+constexpr float TEST_SPEED_MMPS = 150.0f;
 // 正向 PWM 时测速应为正；若某路相反，将对应值改为 -1。
 constexpr int ENCODER_SIGN[2] = {-1, -1};
-float targetMps[2] = {TEST_SPEED_MPS, TEST_SPEED_MPS};
-float speedMps[2] = {0.0f, 0.0f};
+float targetMmps[2] = {TEST_SPEED_MMPS, TEST_SPEED_MMPS};
+float speedMmps[2] = {0.0f, 0.0f};
 int motorPwm[2] = {0, 0};
 
 PidController pid_controller[2];  // 创建PID控制器对象数组
@@ -73,7 +73,7 @@ bool setupMotor(const MotorPins &motor) {
     return true;
 }
 
-// 正值正转，负值反转，0 停止；速度范围为 -255～255。
+// 正值正转，负值反转，0 停止；PWM 指令范围为 -255～255。
 void setMotorSpeed(const MotorPins &motor, int speed) {
     speed = constrain(speed, -255, 255);
     writePwm(motor, 0); // 切换方向前先撤掉驱动
@@ -110,17 +110,18 @@ void motorSpeedControl() {
         const int32_t ticks = encoders[i].getTicks();
         const int64_t deltaTicks = static_cast<int64_t>(ticks) - lastTicks[i];
         lastTicks[i] = ticks;
-        speedMps[i] = ENCODER_SIGN[i] * deltaTicks * METERS_PER_TICK * 1000.0f / dt;
-        pid_controller[i].update_target(targetMps[i]);
-        if (targetMps[i] == 0.0f) {
+        speedMmps[i] = ENCODER_SIGN[i] * deltaTicks * MM_PER_TICK * 1000.0f / dt;
+        // mm/s 转为 m/s，沿用原 PID 增益和积分限幅。
+        pid_controller[i].update_target(targetMmps[i] / 1000.0f);
+        if (targetMmps[i] == 0.0f) {
             // 停机时清积分，避免残留输出；保持滑行停止方式。
             pid_controller[i].reset();
             motorPwm[i] = 0;
         } else {
-            motorPwm[i] = (int)pid_controller[i].update(speedMps[i]);
+            motorPwm[i] = (int)pid_controller[i].update(speedMmps[i] / 1000.0f);
         }
     }
-    if (targetMps[0] == 0.0f && targetMps[1] == 0.0f) {
+    if (targetMmps[0] == 0.0f && targetMmps[1] == 0.0f) {
         stopMotors();
     } else {
         setMotorSpeed(MOTOR_A, motorPwm[0]);
@@ -168,9 +169,9 @@ void loop() {
 
     if (now - lastPrintMs >= SPEED_PRINT_MS) {
         lastPrintMs = now;
-        Serial.printf("Left target=%.3f speed=%.4f PWM=%d | Right target=%.3f speed=%.4f PWM=%d (m/s)\r\n",
-                      targetMps[0], speedMps[0], motorPwm[0],
-                      targetMps[1], speedMps[1], motorPwm[1]);
+        Serial.printf("Left target=%.1f speed=%.1f PWM=%d | Right target=%.1f speed=%.1f PWM=%d (mm/s)\r\n",
+                      targetMmps[0], speedMmps[0], motorPwm[0],
+                      targetMmps[1], speedMmps[1], motorPwm[1]);
     }
     delay(1);
 }
