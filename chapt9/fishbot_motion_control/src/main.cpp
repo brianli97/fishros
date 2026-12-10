@@ -4,6 +4,13 @@
 #include <PidController.h>  // 引入PID控制器头文件
 #include <Kinematics.h>
 
+// 引入 micro-ROS 和 Wi-Fi 相关头文件
+#include <WiFi.h>
+#include <micro_ros_platformio.h>
+#include <rcl/rcl.h>
+#include <rclc/rclc.h>
+#include <rclc/executor.h>
+
 #define STBY_PIN 4
 #define MOTOR_A_IN1_PIN 5
 #define MOTOR_A_IN2_PIN 6
@@ -52,6 +59,32 @@ struct MotorPins {
 
 constexpr MotorPins MOTOR_A{MOTOR_A_IN1_PIN, MOTOR_A_IN2_PIN, MOTOR_A_PWM_PIN, 0};
 constexpr MotorPins MOTOR_B{MOTOR_B_IN1_PIN, MOTOR_B_IN2_PIN, MOTOR_B_PWM_PIN, 1};
+
+// 声明相关的结构体对象
+rcl_allocator_t allocator;      // 内存分配器，用于动态内存分配管理
+rclc_support_t support;         // 用于存储时钟、内存分配器和上下文，提供支持
+rclc_executor_t executor;       // 执行器，用于管理订阅和计时器回调的执行
+rcl_node_t node;                // 节点
+
+// 单独创建一个任务运行 micro-ROS，相当于一个线程
+void micro_ros_task(void *parameter) {
+    // 1.设置传输协议并延时等待设置完成
+    IPAddress agent_ip;
+    agent_ip.fromString("192.168.31.233");    // 主机的IP地址
+    set_microros_wifi_transports("Redmi_00FA", "lyb21478965", agent_ip, 8888);
+    delay(2000);    // 等待wifi连接
+    // 2.初始化内存分配器
+    allocator = rcl_get_default_allocator();
+    // 3.初始化 support
+    rclc_support_init(&support, 0, NULL, &allocator);
+    // 4.初始化节点 fishbot_motion_control
+    rclc_node_init_default(&node, "fishbot_motion_control", "", &support);
+    // 5.初始化执行器
+    unsigned int num_handles = 0;
+    rclc_executor_init(&executor, &support.context, num_handles, &allocator);
+    // 循环执行器
+    rclc_executor_spin(&executor);
+}
 
 void writePwm(const MotorPins &motor, uint8_t duty) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -168,6 +201,15 @@ void setup() {
             delay(1000); // 保持待机，禁止启动电机
         }
     }
+
+    // 创建任务运行 micro_ros_task
+    xTaskCreate(micro_ros_task,     // 任务函数 
+                "micro_ros",        // 任务名称
+                10240,              // 任务堆栈大小（字节）
+                NULL,               // 传递给任务函数的参数       
+                1,                  // 任务优先级
+                NULL                // 任务句柄
+    );
 }
 
 void loop() {

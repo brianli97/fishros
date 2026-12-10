@@ -105,3 +105,56 @@ motorSpeedControl();
 控制流程：线速度/角速度 → 逆解 → 左右轮目标速度 → 编码器反馈 + PID → PWM。
 `motorSpeedControl()` 每 50 ms 调用 `Kinematics::update_motor_speed()`，统一更新编码器轮速和里程计，再通过 `get_motor_speed()` 将同一份反馈交给 PID。首次采样仅建立时间和计数基准。
 里程计通过 `get_odom()` 读取：`x/y` 单位 m，`angle` 单位 rad，线速度单位 m/s，角速度单位 rad/s；位置使用中点朝向近似积分，会随打滑和参数误差产生漂移。
+
+## Windows 10 + WSL NAT 连接 micro-ROS Agent
+
+通过工程中的 [udp_relay.py](udp_relay.py) 转发：`ESP32 → Windows UDP 8888 → WSL Agent`。
+
+### 首次配置（只做一次）
+
+1. ESP32 与电脑连接同一 Wi-Fi。固件填写 **Windows 的 Wi-Fi IPv4**（用 Windows `ipconfig` 查看）：
+
+   ```cpp
+   agent_ip.fromString("192.168.31.233");
+   ```
+
+   `set_microros_wifi_transports(...)` 的端口使用 `8888`；`platformio.ini` 配置 `board_microros_transport = wifi`。修改后编译并上传。
+
+2. Windows 安装 Python 3，在 PowerShell 用 `py -3 --version` 确认可用。
+
+3. 在 **管理员 PowerShell** 放行 UDP 8888（重启后仍有效，不要重复添加）：
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "micro-ROS UDP Relay 8888" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8888 -RemoteAddress LocalSubnet
+   ```
+
+### 每次启动（按顺序执行）
+
+**1. WSL 终端：启动 Agent**
+
+```bash
+source /opt/ros/$ROS_DISTRO/setup.bash
+source ~/ros2/chapt9/fishbot_ws/install/setup.bash
+ros2 run micro_ros_agent micro_ros_agent udp4 --port 8888 -v6
+```
+
+**2. Windows PowerShell 或 CMD：启动中继，保持窗口开启**
+
+```powershell
+py -3 "//wsl.localhost/Ubuntu-22.04/home/brian/ros2/chapt9/fishbot_motion_control/udp_relay.py" --distro Ubuntu-22.04
+```
+
+此命令已在本机验证；脚本自动获取 WSL IP。其他电脑需修改发行版名称及工程路径，发行版名称可用 `wsl -l -q` 查看。
+
+**3. 重启 ESP32**
+
+中继显示 `ESP32 endpoint: ...`，Agent 出现客户端会话日志，表示连接成功。仅显示 `running... port: 8888` 表示 Agent 正在等待连接。
+
+### 连不上时
+
+- 中继无 `ESP32 endpoint`：检查 Wi-Fi、固件中的 Windows IP 和防火墙。
+- 中继收到数据但 Agent 无会话：在 WSL 执行 `sudo tcpdump -ni any udp port 8888`，检查是否收到数据。
+- WSL 重启后：重新启动 Agent 和中继。
+- Windows Wi-Fi IP 变化后：更新固件中的 `agent_ip` 并上传。
+
+中继适用于单块 ESP32；按 Ctrl+C 停止。
