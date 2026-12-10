@@ -85,6 +85,8 @@ geometry_msgs__msg__Twist sub_msg;  // 存储订阅到的速度消息
 rcl_publisher_t odom_publisher; // 发布者
 nav_msgs__msg__Odometry odom_msg;   // 里程计信息
 rcl_timer_t timer;  // 定时器，可以定时调用某个函数
+portMUX_TYPE odom_mux = portMUX_INITIALIZER_UNLOCKED;
+odom_t odom_snapshot{}; // loop 更新，ROS 发布回调读取。
 
 void writePwm(const MotorPins &motor, uint8_t duty) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -182,11 +184,17 @@ void twist_callback(const void *msg_in) {
 
 // 在定时器回调函数中完成话题发布
 void callback_publisher(rcl_timer_t *timer, int64_t last_call_time) {
-    odom_t odom = kinematics.get_odom();    // 获取里程计
+    if (timer == nullptr) {
+        return;
+    }
+    (void)last_call_time;
+    portENTER_CRITICAL(&odom_mux);
+    const odom_t odom = odom_snapshot;
+    portEXIT_CRITICAL(&odom_mux);
     int64_t stamp = rmw_uros_epoch_millis();    // 获取当前时间
     odom_msg.header.stamp.sec = static_cast<int32_t>(stamp / 1000); // 秒部分
     // 纳秒部分
-    odom_msg.header.stamp.nanosec = static_cast<uint32_t>((stamp % 1000) * 1e6);
+    odom_msg.header.stamp.nanosec = static_cast<uint32_t>((stamp % 1000) * 1000000LL);
     odom_msg.pose.pose.position.x = odom.x;
     odom_msg.pose.pose.position.y = odom.y;
     odom_msg.pose.pose.orientation.w = cos(odom.angle * 0.5);
@@ -234,21 +242,27 @@ void micro_ros_task(void *parameter) {
         &subscriber, &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "/cmd_vel"), "subscription init");
     checkRosInit(rclc_executor_add_subscription(&executor, &subscriber, &sub_msg, &twist_callback, ON_NEW_DATA), "add subscription");
-    Serial.println("micro-ROS ready: /cmd_vel (Twist), timeout 500 ms");
     // 6.初始化发布者和定时器
     odom_msg.header.frame_id = micro_ros_string_utilities_set(odom_msg.header.frame_id, "odom");
     odom_msg.child_frame_id = micro_ros_string_utilities_set(odom_msg.child_frame_id, "base_footprint");
-    rclc_publisher_init_best_effort(
+    checkRosInit(rclc_publisher_init_best_effort(
         &odom_publisher, &node,
-        ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry), "/odom");
+        ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry), "/odom"), "odom publisher init");
     // 7.时间同步
-    while (!rmw_uros_epoch_synchronized()) { // 如果没有同步
-        rmw_uros_sync_session(1000);    // 尝试进行时间同步
-        delay(10);
+    for (int attempt = 0; attempt < 5 && !rmw_uros_epoch_synchronized(); ++attempt) {
+        const rmw_ret_t sync_result = rmw_uros_sync_session(1000);
+        if (sync_result != RMW_RET_OK) {
+            Serial.printf("Time sync attempt %d failed\n", attempt + 1);
+        }
     }
-    // 8. 创建定时器，间隔50ms发布调用一次 callback_publisher 发布里程计话题
-    rclc_timer_init_default(&timer, &support, RCL_MS_TO_NS(50), callback_publisher);
-    rclc_executor_add_timer(&executor, &timer);
+    if (!rmw_uros_epoch_synchronized()) {
+        checkRosInit(RCL_RET_ERROR, "time sync (restart ESP32 to retry)");
+        return;
+    }
+    // 8. 每 50 ms 发布一次里程计。
+    checkRosInit(rclc_timer_init_default(&timer, &support, RCL_MS_TO_NS(50), callback_publisher), "odom timer init");
+    checkRosInit(rclc_executor_add_timer(&executor, &timer), "add odom timer");
+    Serial.println("micro-ROS ready: /cmd_vel, /odom (20 Hz)");
     // 循环执行器
     const rcl_ret_t spin_result = rclc_executor_spin(&executor);
     Serial.printf("micro-ROS executor stopped: %d\n", static_cast<int>(spin_result));
@@ -320,6 +334,10 @@ void loop() {
                                  active ? command.angular_radps : 0.0f,
                                  targetMmps[0], targetMmps[1]);
     motorSpeedControl();
+    const odom_t current_odom = kinematics.get_odom();
+    portENTER_CRITICAL(&odom_mux);
+    odom_snapshot = current_odom;
+    portEXIT_CRITICAL(&odom_mux);
 
     if (now - lastPrintMs >= SPEED_PRINT_MS) {
         lastPrintMs = now;
