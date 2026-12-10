@@ -26,7 +26,7 @@ GPIO 编号指芯片 GPIO 编号，不是排针序号。外部 12V 电源仅连�
 实际转向取决于电机两根线的连接顺序。
 `stopMotors()` 会将 STBY 拉低，使两个电机进入待机；再次驱动前需将 STBY 拉高。
 
-当前目标线速度为 `50 mm/s`、角速度为 `0.1 rad/s`，通过逆运动学计算左右轮目标速度。
+目标速度来自 `/cmd_vel`（`geometry_msgs/msg/Twist`）：`linear.x` 单位 m/s，`angular.z` 单位 rad/s。启动时静止，超过 500 ms 未收到有效指令时停车。
 两路 PWM 由各自 PID 计算，范围为 -255～255。
 
 ## 霍尔编码器接线
@@ -101,7 +101,7 @@ motorSpeedControl();
 公式：左轮速度 = 线速度 − 角速度 × 轮距 / 2，右轮速度 = 线速度 + 角速度 × 轮距 / 2。
 线速度单位为 mm/s，角速度单位为 rad/s，结果为 mm/s。当前参数对应左轮 `41.25 mm/s`、右轮 `58.75 mm/s`。
 
-修改 `target_linear_speed` 和 `target_angular_speed` 即可控制运动：角速度为零时直行；线速度为零、角速度非零时原地转向；两者为零时停止。
+通过 `/cmd_vel` 指令控制运动：角速度为零时直行；线速度为零、角速度非零时原地转向；两者为零时停止。
 控制流程：线速度/角速度 → 逆解 → 左右轮目标速度 → 编码器反馈 + PID → PWM。
 `motorSpeedControl()` 每 50 ms 调用 `Kinematics::update_motor_speed()`，统一更新编码器轮速和里程计，再通过 `get_motor_speed()` 将同一份反馈交给 PID。首次采样仅建立时间和计数基准。
 里程计通过 `get_odom()` 读取：`x/y` 单位 m，`angle` 单位 rad，线速度单位 m/s，角速度单位 rad/s；位置使用中点朝向近似积分，会随打滑和参数误差产生漂移。
@@ -158,3 +158,14 @@ py -3 "//wsl.localhost/Ubuntu-22.04/home/brian/ros2/chapt9/fishbot_motion_contro
 - Windows Wi-Fi IP 变化后：更新固件中的 `agent_ip` 并上传。
 
 中继适用于单块 ESP32；按 Ctrl+C 停止。
+
+## /cmd_vel 控制测试
+
+先架空车轮，确认 Agent 和中继已连接，再以 10 Hz 发送低速前进指令：
+
+```bash
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.05}, angular: {z: 0.0}}"
+```
+
+按 Ctrl+C 停止发布后，500 ms 超时触发目标归零，下一次控制更新（最多约 50 ms）撤销驱动，电机滑行停止。
+回调仅保存指令，`loop()` 读取同步快照并统一逆解、测速、更新里程计和 PID。当前尚未实现 Agent 自动重连，初始化失败时需查看串口错误并重启 ESP32。

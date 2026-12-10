@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <cmath>
 #include <Esp32PcntEncoder.h>
 #include <esp_arduino_version.h>
 #include <PidController.h>  // 引入PID控制器头文件
@@ -10,6 +11,8 @@
 #include <rcl/rcl.h>
 #include <rclc/rclc.h>
 #include <rclc/executor.h>
+
+#include <geometry_msgs/msg/twist.h>
 
 #define STBY_PIN 4
 #define MOTOR_A_IN1_PIN 5
@@ -50,8 +53,15 @@ int motorPwm[2] = {0, 0}; // PID 输出的 PWM 指令（-255～255），非实�
 PidController pid_controller[2];  // 创建PID控制器对象数组
 Kinematics kinematics;
 
-float target_linear_speed = 50.0;   // 目标线速度单位：mm/s
-float target_angular_speed = 0.1f;  // 目标角速度单位：rad/s
+constexpr uint32_t CMD_TIMEOUT_MS = 500;
+portMUX_TYPE command_mux = portMUX_INITIALIZER_UNLOCKED;
+struct VelocityCommand {
+    float linear_mmps = 0.0f;
+    float angular_radps = 0.0f;
+    uint32_t received_ms = 0;
+    bool valid = false;
+};
+VelocityCommand velocity_command; // 仅通过临界区读写；电机和运动学由 loop 独占。
 
 struct MotorPins {
     uint8_t in1, in2, pwm, channel;
@@ -66,25 +76,9 @@ rclc_support_t support;         // 用于存储时钟、内存分配器和上下
 rclc_executor_t executor;       // 执行器，用于管理订阅和计时器回调的执行
 rcl_node_t node;                // 节点
 
-// 单独创建一个任务运行 micro-ROS，相当于一个线程
-void micro_ros_task(void *parameter) {
-    // 1.设置传输协议并延时等待设置完成
-    IPAddress agent_ip;
-    agent_ip.fromString("192.168.31.233");    // 主机的IP地址
-    set_microros_wifi_transports("Redmi_00FA", "lyb21478965", agent_ip, 8888);
-    delay(2000);    // 等待wifi连接
-    // 2.初始化内存分配器
-    allocator = rcl_get_default_allocator();
-    // 3.初始化 support
-    rclc_support_init(&support, 0, NULL, &allocator);
-    // 4.初始化节点 fishbot_motion_control
-    rclc_node_init_default(&node, "fishbot_motion_control", "", &support);
-    // 5.初始化执行器
-    unsigned int num_handles = 0;
-    rclc_executor_init(&executor, &support.context, num_handles, &allocator);
-    // 循环执行器
-    rclc_executor_spin(&executor);
-}
+rcl_subscription_t subscriber;  // 订阅者
+geometry_msgs__msg__Twist sub_msg;  // 存储订阅到的速度消息
+
 
 void writePwm(const MotorPins &motor, uint8_t duty) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -166,6 +160,62 @@ void motorSpeedControl() {
     }
 }
 
+void twist_callback(const void *msg_in) {
+    const auto *msg = static_cast<const geometry_msgs__msg__Twist *>(msg_in);
+    const float linear = static_cast<float>(msg->linear.x * 1000.0);
+    const float angular = static_cast<float>(msg->angular.z);
+    const bool finite = std::isfinite(linear) && std::isfinite(angular);
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&command_mux);
+    velocity_command.linear_mmps = finite ? linear : 0.0f;
+    velocity_command.angular_radps = finite ? angular : 0.0f;
+    velocity_command.received_ms = now;
+    velocity_command.valid = finite;
+    portEXIT_CRITICAL(&command_mux);
+}
+
+// 初始化失败时撤销指令，使 loop 停车，并终止当前 ROS 任务。
+void checkRosInit(rcl_ret_t result, const char *step) {
+    if (result == RCL_RET_OK) {
+        return;
+    }
+    Serial.printf("micro-ROS %s failed: %d\n", step, static_cast<int>(result));
+    portENTER_CRITICAL(&command_mux);
+    velocity_command.valid = false;
+    portEXIT_CRITICAL(&command_mux);
+    vTaskDelete(NULL);
+}
+
+// 单独创建一个任务运行 micro-ROS，相当于一个线程
+void micro_ros_task(void *parameter) {
+    // 1.设置传输协议并延时等待设置完成
+    IPAddress agent_ip;
+    agent_ip.fromString("192.168.31.233");    // 主机的IP地址
+    set_microros_wifi_transports("Redmi_00FA", "lyb21478965", agent_ip, 8888);
+    delay(2000);    // 等待wifi连接
+    // 2.初始化内存分配器
+    allocator = rcl_get_default_allocator();
+    // 3.初始化 support
+    checkRosInit(rclc_support_init(&support, 0, NULL, &allocator), "support init");
+    // 4.初始化节点 fishbot_motion_control
+    checkRosInit(rclc_node_init_default(&node, "fishbot_motion_control", "", &support), "node init");
+    // 5.初始化执行器
+    const unsigned int num_handles = 1;
+    checkRosInit(rclc_executor_init(&executor, &support.context, num_handles, &allocator), "executor init");
+    checkRosInit(rclc_subscription_init_best_effort(
+        &subscriber, &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "/cmd_vel"), "subscription init");
+    checkRosInit(rclc_executor_add_subscription(&executor, &subscriber, &sub_msg, &twist_callback, ON_NEW_DATA), "add subscription");
+    Serial.println("micro-ROS ready: /cmd_vel (Twist), timeout 500 ms");
+    // 循环执行器
+    const rcl_ret_t spin_result = rclc_executor_spin(&executor);
+    Serial.printf("micro-ROS executor stopped: %d\n", static_cast<int>(spin_result));
+    portENTER_CRITICAL(&command_mux);
+    velocity_command.valid = false;
+    portEXIT_CRITICAL(&command_mux);
+    vTaskDelete(NULL);
+}
+
 void setup() {
     Serial.begin(115200);
     // 初始化PID控制器参数
@@ -203,21 +253,29 @@ void setup() {
     }
 
     // 创建任务运行 micro_ros_task
-    xTaskCreate(micro_ros_task,     // 任务函数 
+    const BaseType_t task_result = xTaskCreate(micro_ros_task,     // 任务函数 
                 "micro_ros",        // 任务名称
                 10240,              // 任务堆栈大小（字节）
                 NULL,               // 传递给任务函数的参数       
                 1,                  // 任务优先级
                 NULL                // 任务句柄
     );
+    if (task_result != pdPASS) {
+        Serial.println("micro-ROS task creation failed; motors remain stopped");
+    }
 }
 
 void loop() {
     static uint32_t lastPrintMs = 0;
+    VelocityCommand command;
+    portENTER_CRITICAL(&command_mux);
+    command = velocity_command;
+    portEXIT_CRITICAL(&command_mux);
     const uint32_t now = millis();
-
-    // 逆解输出左右轮目标速度（mm/s），交给各轮 PID 跟踪。
-    kinematics.kinematic_inverse(target_linear_speed, target_angular_speed,
+    const bool active = command.valid &&
+                        static_cast<uint32_t>(now - command.received_ms) < CMD_TIMEOUT_MS;
+    kinematics.kinematic_inverse(active ? command.linear_mmps : 0.0f,
+                                 active ? command.angular_radps : 0.0f,
                                  targetMmps[0], targetMmps[1]);
     motorSpeedControl();
 
