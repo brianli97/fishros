@@ -4,13 +4,19 @@
 class OdomPublisherSubcriber : public rclcpp::Node {
 public:
     OdomPublisherSubcriber() : Node("odom_publisher_subscriber") {
+        rclcpp::QoS qos_profile(10);    // 队列深度为10
+        qos_profile.reliability(RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT);    // 可靠性策略
+        qos_profile.durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL);  // 持久性策略
+        qos_profile.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);  // 历史记录策略
+        qos_profile.deadline(rclcpp::Duration(1,0));    // 截止时间为1s
+
         // 创建发布者并设置QoS为sensor
         odom_publisher_ = this->create_publisher<nav_msgs::msg::Odometry>(
-            "odom", rclcpp::SensorDataQoS());
+            "odom", qos_profile);
 
         // 创建订阅者(默认QoS配置)队列深度设置为5
         odom_subscription_ = this->create_subscription<nav_msgs::msg::Odometry>(
-            "odom", rclcpp::SensorDataQoS(), 
+            "odom", qos_profile, 
             [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
                 (void)msg;
                 RCLCPP_INFO(this->get_logger(), " 收到里程计信息 ");
