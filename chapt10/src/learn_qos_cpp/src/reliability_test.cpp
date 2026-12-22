@@ -10,7 +10,7 @@ public:
 
         // 创建订阅者(默认QoS配置)队列深度设置为5
         odom_subscription_ = this->create_subscription<nav_msgs::msg::Odometry>(
-            "odom", 5, 
+            "odom", rclcpp::SensorDataQoS(), 
             [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
                 (void)msg;
                 RCLCPP_INFO(this->get_logger(), " 收到里程计信息 ");
