@@ -12,7 +12,7 @@ class OdomPublisherSubscriber(Node):
 
         # 创建订阅者(默认QoS配置)队列深度设置为5
         self.odom_subscriber = self.create_subscription(
-            Odometry, 'odom', self.odom_callback, 5)
+            Odometry, 'odom', self.odom_callback, qos.qos_profile_sensor_data)
 
         # 创建一个1s的定时器，并指定回调函数
         self.timer = self.create_timer(1.0, self.timer_callback)
