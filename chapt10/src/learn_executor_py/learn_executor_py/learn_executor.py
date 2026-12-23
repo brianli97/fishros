@@ -10,9 +10,11 @@ import time
 class LearnExecutorNode(Node):
     def __init__(self):
         super().__init__('learn_executor')
+        my_callback_group = MutuallyExclusiveCallbackGroup()
         self.publisher = self.create_publisher(String, 'string_topic', 10)
         self.timer = self.create_timer(1.0, self.timer_callback)
-        self.service = self.create_service(AddTwoInts, 'add_two_ints', self.add_two_ints_callback)
+        self.service = self.create_service(AddTwoInts, 'add_two_ints', self.add_two_ints_callback,
+                                        callback_group=my_callback_group)
 
     def timer_callback(self):
         msg = String()
@@ -30,7 +32,8 @@ class LearnExecutorNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = LearnExecutorNode()
-    executor = SingleThreadedExecutor()
+    # executor = SingleThreadedExecutor()
+    executor = MultiThreadedExecutor()
     executor.add_node(node)
     executor.spin()
     rclpy.shutdown()
