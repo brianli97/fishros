@@ -10,9 +10,11 @@ public:
         
         timer_ = this->create_wall_timer(std::chrono::seconds(1), std::bind(&LearnExecutorNode::timer_callback, this));
 
+        service_callback_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive); // 互斥回调组
         service_ = this->create_service<example_interfaces::srv::AddTwoInts>(
             "add_two_ints", 
-            std::bind(&LearnExecutorNode::add_two_ints_callback, this, std::placeholders::_1, std::placeholders::_2));
+            std::bind(&LearnExecutorNode::add_two_ints_callback, this, std::placeholders::_1, std::placeholders::_2),
+            rmw_qos_profile_services_default, service_callback_group_);
     }
 
 private:
@@ -40,12 +42,16 @@ private:
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::Service<example_interfaces::srv::AddTwoInts>::SharedPtr service_;
+    rclcpp::CallbackGroup::SharedPtr service_callback_group_;
 };
 
 int main(int argc, char *argv[]) {
     rclcpp::init(argc, argv);
     auto node = std::make_shared<LearnExecutorNode>();
-    auto executor = rclcpp::executors::SingleThreadedExecutor();
+    // auto executor = rclcpp::executors::SingleThreadedExecutor();
+    size_t N = 3;   // 设置线程数量
+    auto options = rclcpp::ExecutorOptions();
+    auto executor = rclcpp::executors::MultiThreadedExecutor(options, N);
     executor.add_node(node);
     executor.spin();
     rclcpp::shutdown();
