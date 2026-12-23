@@ -10,7 +10,8 @@ import time
 class LearnExecutorNode(Node):
     def __init__(self):
         super().__init__('learn_executor')
-        my_callback_group = MutuallyExclusiveCallbackGroup()
+        # my_callback_group = MutuallyExclusiveCallbackGroup()
+        my_callback_group = ReentrantCallbackGroup()
         self.publisher = self.create_publisher(String, 'string_topic', 10)
         self.timer = self.create_timer(1.0, self.timer_callback)
         self.service = self.create_service(AddTwoInts, 'add_two_ints', self.add_two_ints_callback,
